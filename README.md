@@ -1,3 +1,5 @@
+## This is 90% AI; just a warning. I'll review things later and determine whether I want to maintain it and clean it up.
+
 # ssh-key-generator-docker
 
 A hardened, self-hosted Docker build of [Fechin/ssh-key-generator](https://github.com/Fechin/ssh-key-generator), a free, open-source SSH key generator that runs entirely in your browser. Generate Ed25519 or RSA keys. Your private keys never leave your device.
