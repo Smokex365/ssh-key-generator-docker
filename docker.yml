@@ -1,0 +1,95 @@
+name: docker
+
+# Works on GitHub Actions and Gitea Actions.
+# Optional repo variables: REGISTRY, REGISTRY_USER
+# Optional repo secret:    REGISTRY_TOKEN (needed on most Gitea installs)
+
+on:
+  push:
+    branches: [main]
+    paths: [Dockerfile, 'build/**', 'server/**', .github/workflows/docker.yml]
+  pull_request:
+    paths: [Dockerfile, 'build/**', 'server/**', .github/workflows/docker.yml]
+  workflow_dispatch:
+    inputs:
+      app_ref:
+        description: Upstream commit (full SHA). Blank uses the Dockerfile default.
+        required: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      APP_REF: ${{ inputs.app_ref }}
+      REGISTRY: ${{ vars.REGISTRY }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+
+      - name: Work out image name and tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          ref="${APP_REF:-$(sed -n 's/^ARG APP_REF=//p' Dockerfile)}"
+          [[ "$ref" =~ ^[0-9a-f]{40}$ ]] || { echo "APP_REF must be a full commit SHA"; exit 1; }
+
+          # Default registry: ghcr.io on GitHub, otherwise the Gitea host itself
+          registry="$REGISTRY"
+          if [ -z "$registry" ]; then
+            registry="${GITHUB_SERVER_URL#*://}"
+            registry="${registry%%/*}"
+            [ "$registry" != github.com ] || registry=ghcr.io
+          fi
+          repo="${GITHUB_REPOSITORY,,}"
+
+          {
+            echo "APP_REF=$ref"
+            echo "REGISTRY=$registry"
+            echo "IMAGE=$registry/$repo"
+            echo "TAG=${ref:0:12}-$GITHUB_RUN_NUMBER"
+          } >> "$GITHUB_ENV"
+
+      - name: Build (runs the crypto tests, server tests and link check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker buildx build --load --pull --provenance=false \
+            --build-arg APP_REF="$APP_REF" \
+            -t "$IMAGE:$TAG" -t "$IMAGE:latest" .
+
+      - name: Smoke test (root and subfolder, same image)
+        shell: bash
+        run: |
+          set -euo pipefail
+          name="smoke-$GITHUB_RUN_ID-$GITHUB_RUN_NUMBER"
+          trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+          for base in / /ssh/; do
+            docker run -d --name "$name" --read-only --cap-drop ALL \
+              --security-opt no-new-privileges -e BASE_PATH="$base" "$IMAGE:$TAG"
+            # Sidecar shares the network namespace: no published ports needed
+            docker run --rm --network "container:$name" busybox:1.37 sh -c \
+              'for i in 1 2 3 4 5 6 7 8 9 10; do wget -q -O /dev/null "$0" && exit 0; sleep 1; done; exit 1' \
+              "http://127.0.0.1:8080$base" || { docker logs "$name"; exit 1; }
+            docker rm -f "$name" >/dev/null
+          done
+
+      - name: Push
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          REGISTRY_USER: ${{ vars.REGISTRY_USER || github.actor }}
+          TOKEN: ${{ secrets.REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Throwaway Docker config so no credentials stay on the runner
+          DOCKER_CONFIG="$(mktemp -d)"
+          export DOCKER_CONFIG
+          trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+          echo "$TOKEN" | docker login "$REGISTRY" -u "$REGISTRY_USER" --password-stdin
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
