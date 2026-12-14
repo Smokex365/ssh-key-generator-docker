@@ -9,6 +9,7 @@ A hardened, self-hosted Docker build of [Fechin/ssh-key-generator](https://githu
 ## How this differs from upstream
 
 - **No analytics or ads.** Google Analytics and the ad loaders are removed at build time.
+-   - pending review
 - **Minimal runtime.** A `scratch` image holding only a small Go web server (standard library only, in `server/`) and the site. No shell or package manager.
 - **Non-root,** and works with a read-only filesystem and all capabilities dropped.
 - **Strict Content Security Policy.** Scripts and connections are limited to your own host.
